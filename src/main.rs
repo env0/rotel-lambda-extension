@@ -19,7 +19,7 @@ use rotel::listener::Listener;
 use rotel::topology::flush_control::{FlushBroadcast, FlushSender};
 use rotel_extension::env::{EnvArnParser, resolve_secrets};
 use rotel_extension::lambda;
-use rotel_extension::lambda::platform_logs::{PlatformLogType, PlatformLogs};
+use rotel_extension::lambda::platform_logs::{PlatformLogs, parse_platform_logs};
 use rotel_extension::lambda::telemetry_api::TelemetryAPI;
 use rotel_extension::lifecycle::flush_control::{
     Clock, DEFAULT_FLUSH_INTERVAL_MILLIS, FlushControl, FlushMode, FlushPolicy,
@@ -101,15 +101,15 @@ struct Arguments {
     lambda_forward_function_logs: bool,
 
     #[arg(
-        value_enum,
         long,
         env = "ROTEL_LAMBDA_PLATFORM_LOGS",
-        value_delimiter = ','
+        default_value = "",
+        value_parser = parse_platform_logs
     )]
     /// Lambda platform records to export as log lines, comma separated: start, end,
     /// report, init-start, init-runtime-done, init-report, logs-dropped or all. None
     /// by default.
-    lambda_platform_logs: Vec<PlatformLogType>,
+    lambda_platform_logs: PlatformLogs,
 
     // This is ignored in these options, but we keep it here to avoid an error on unknown
     // options
@@ -195,7 +195,7 @@ fn main() -> ExitCode {
         &opt.environment,
         opt.lambda_flush_mode.into(),
         opt.lambda_forward_function_logs,
-        PlatformLogs::new(&opt.lambda_platform_logs),
+        opt.lambda_platform_logs,
     ) {
         Ok(_) => {}
         Err(e) => {

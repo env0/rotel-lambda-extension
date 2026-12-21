@@ -31,6 +31,34 @@ pub struct PlatformLogs {
     types: HashSet<PlatformLogType>,
 }
 
+/// Parses a comma-separated list of record types. Case and spaces around a type are
+/// ignored, and an empty value selects none.
+pub fn parse_platform_logs(value: &str) -> Result<PlatformLogs, String> {
+    let types = value
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(|name| {
+            PlatformLogType::from_str(name, true).map_err(|_| {
+                format!(
+                    "unknown platform log type '{}', expected a comma-separated list of: {}",
+                    name,
+                    platform_log_type_names().join(", ")
+                )
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(PlatformLogs::new(&types))
+}
+
+fn platform_log_type_names() -> Vec<String> {
+    PlatformLogType::value_variants()
+        .iter()
+        .filter_map(|t| t.to_possible_value())
+        .map(|v| v.get_name().to_string())
+        .collect()
+}
+
 impl PlatformLogs {
     pub fn new(types: &[PlatformLogType]) -> Self {
         Self {
@@ -225,6 +253,31 @@ mod tests {
     fn test_nothing_by_default() {
         assert_eq!(None, PlatformLogs::default().to_log(&record(REPORT)));
         assert_eq!(None, PlatformLogs::new(&[]).to_log(&record(REPORT)));
+    }
+
+    #[test]
+    fn test_parse_empty_selects_none() {
+        for value in ["", " ", ",", " , "] {
+            assert_eq!(
+                None,
+                parse_platform_logs(value).unwrap().to_log(&record(REPORT))
+            );
+        }
+    }
+
+    #[test]
+    fn test_parse_ignores_case_and_spaces() {
+        let logs = parse_platform_logs(" Init-Report , REPORT,").unwrap();
+        assert!(logs.enabled(PlatformLogType::Report));
+        assert!(logs.enabled(PlatformLogType::InitReport));
+        assert!(!logs.enabled(PlatformLogType::Start));
+    }
+
+    #[test]
+    fn test_parse_unknown_type() {
+        let err = parse_platform_logs("report,bogus").unwrap_err();
+        assert!(err.contains("'bogus'"), "{}", err);
+        assert!(err.contains("init-runtime-done"), "{}", err);
     }
 
     #[test]
