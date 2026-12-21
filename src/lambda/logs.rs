@@ -128,7 +128,11 @@ fn platform_log_record(time: DateTime<Utc>, log: PlatformLog, now: Duration) -> 
     lr.time_unix_nano = time.timestamp_nanos_opt().unwrap_or(now.as_nanos() as i64) as u64;
     lr.observed_time_unix_nano = now.as_nanos() as u64;
     lr.severity_number = i32::from(log.severity);
-    lr.severity_text = log.severity.as_str_name().to_string();
+    lr.severity_text = match log.severity {
+        SeverityNumber::Warn => "WARN",
+        _ => "INFO",
+    }
+    .to_string();
     lr.body = Some(AnyValue {
         value: Some(StringValue(log.message)),
     });
@@ -375,7 +379,7 @@ mod tests {
             log.time_unix_nano
         );
         assert_eq!(SeverityNumber::Warn as i32, log.severity_number);
-        assert_eq!(SeverityNumber::Warn.as_str_name(), log.severity_text);
+        assert_eq!("WARN", log.severity_text);
         assert_eq!(
             Some("platform".to_string()),
             find_str_attr(&log.attributes, "type")
