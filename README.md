@@ -181,9 +181,9 @@ The extension subscribes to the Lambda Telemetry API and exports the function's 
 
 ## Platform logs
 
-Lambda sends platform records, such as the end-of-invocation report, to the Telemetry API. By default the extension does not export them. Set `ROTEL_LAMBDA_PLATFORM_LOGS` to a comma-separated list of the records to export as log lines: `start`, `end`, `report`, `init-start`, `init-runtime-done`, `init-report`, `logs-dropped`, or `all`. For example, `ROTEL_LAMBDA_PLATFORM_LOGS=report,init-report` exports the duration, memory and init duration of every invocation and cold start.
+Lambda sends platform records, such as the end-of-invocation report, to the Telemetry API. By default the extension does not export them. Set `ROTEL_LAMBDA_PLATFORM_LOGS` to a comma-separated list of the records to export as log lines: `start`, `end`, `report`, `init-start`, `init-runtime-done`, `init-report`, `logs-dropped`, or `all`. Case and spaces are ignored, and an empty value exports none. For example, `ROTEL_LAMBDA_PLATFORM_LOGS=report,init-report` exports the duration, memory and init duration of every invocation and cold start.
 
-Each line uses the text format CloudWatch shows, for example `REPORT RequestId: <id> Duration: 12.34 ms Billed Duration: 13 ms Memory Size: 1024 MB Max Memory Used: 300 MB Init Duration: 650.12 ms`. Lines have the attribute `type=platform` and, when the record has one, `faas.invocation_id`. A `timeout`, `error` or `failure` status adds `Status:` to the line and sets the severity to WARN.
+Each line uses the text format CloudWatch shows, or the OpenTelemetry collector's `telemetryapi` receiver for records CloudWatch does not show, for example `REPORT RequestId: <id> Duration: 12.34 ms Billed Duration: 13 ms Memory Size: 1024 MB Max Memory Used: 300 MB Init Duration: 650.12 ms`. Lines have the attribute `type=platform` and, when the record has one, `faas.invocation_id`. A `timeout`, `error` or `failure` status adds `Status:` to the line and sets the severity to WARN. `INIT_RUNTIME_DONE` lines always have `Status:`, and `INIT_REPORT` lines have it whenever Lambda sends one.
 
 ## Examples
 
