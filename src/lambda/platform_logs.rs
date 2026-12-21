@@ -17,8 +17,9 @@ pub enum PlatformLogType {
     All,
 }
 
-/// A platform record rendered as a log line, in the text format CloudWatch shows and the
-/// OpenTelemetry collector's `telemetryapi` receiver writes.
+/// A platform record rendered as a log line, in the text format CloudWatch shows. For
+/// records CloudWatch does not show, the format follows the OpenTelemetry collector's
+/// `telemetryapi` receiver.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlatformLog {
     pub message: String,
@@ -160,16 +161,11 @@ impl PlatformLogs {
                 })
             }
             LambdaTelemetryRecord::PlatformInitStart {
-                initialization_type,
-                phase,
                 runtime_version,
                 runtime_version_arn,
+                ..
             } if self.enabled(PlatformLogType::InitStart) => {
-                let mut message = format!(
-                    "INIT_START Initialization Type: {} Phase: {}",
-                    wire_name(initialization_type),
-                    wire_name(phase)
-                );
+                let mut message = "INIT_START".to_string();
                 if let Some(v) = runtime_version {
                     message.push_str(&format!(" Runtime Version: {}", v));
                 }
@@ -183,20 +179,9 @@ impl PlatformLogs {
                 })
             }
             LambdaTelemetryRecord::PlatformInitRuntimeDone {
-                initialization_type,
-                phase,
-                status,
-                error_type,
-                ..
+                status, error_type, ..
             } if self.enabled(PlatformLogType::InitRuntimeDone) => {
-                let mut message = format!(
-                    "INIT_RUNTIME_DONE Initialization Type: {}",
-                    wire_name(initialization_type)
-                );
-                if let Some(phase) = phase {
-                    message.push_str(&format!(" Phase: {}", wire_name(phase)));
-                }
-                message.push_str(&format!(" Status: {}", wire_name(status)));
+                let mut message = format!("INIT_RUNTIME_DONE Status: {}", wire_name(status));
                 if let Some(error_type) = error_type {
                     message.push_str(&format!(" Error Type: {}", error_type));
                 }
@@ -388,13 +373,13 @@ mod tests {
         let report = r#"{"time":"2022-10-19T13:52:16.136Z","type":"platform.initReport","record":{"initializationType":"on-demand","phase":"init","metrics":{"durationMs":500.12}}}"#;
 
         assert_eq!(
-            "INIT_START Initialization Type: on-demand Phase: init Runtime Version: nodejs:24.v1",
+            "INIT_START Runtime Version: nodejs:24.v1",
             all().to_log(&record(start), None).unwrap().message
         );
 
         let done_log = all().to_log(&record(done), None).unwrap();
         assert_eq!(
-            "INIT_RUNTIME_DONE Initialization Type: on-demand Phase: init Status: error Error Type: Runtime.ImportModuleError",
+            "INIT_RUNTIME_DONE Status: error Error Type: Runtime.ImportModuleError",
             done_log.message
         );
         assert_eq!(SeverityNumber::Warn, done_log.severity);
