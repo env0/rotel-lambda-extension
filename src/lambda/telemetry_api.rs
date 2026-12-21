@@ -1,6 +1,6 @@
 use crate::lambda::logs::{Log, parse_logs};
 use crate::lambda::otel_string_attr;
-use crate::lambda::platform_logs::PlatformLogs;
+use crate::lambda::platform_logs::{PlatformLogType, PlatformLogs, init_report_statuses};
 use bytes::Bytes;
 use http::header::CONTENT_TYPE;
 use http::{Method, Request, Response, StatusCode};
@@ -217,9 +217,20 @@ where
     let events: Vec<JsonLambdaTelemetry> = serde_json::from_slice(&buf.to_vec())
         .map_err(|e| format!("unable to parse telemetry events from json: {}", e))?;
 
+    let has_init_report = platform_logs.enabled(PlatformLogType::InitReport)
+        && events
+            .iter()
+            .any(|e| matches!(e.record, LambdaTelemetryRecord::PlatformInitReport { .. }));
+    let init_report_statuses = if has_init_report {
+        init_report_statuses(&buf)
+    } else {
+        vec![]
+    };
+
     let mut log_events = vec![];
-    for event in events {
-        if let Some(log) = platform_logs.to_log(&event.record) {
+    for (i, event) in events.into_iter().enumerate() {
+        let init_report_status = init_report_statuses.get(i).and_then(Option::as_ref);
+        if let Some(log) = platform_logs.to_log(&event.record, init_report_status) {
             log_events.push(Log::Platform(event.time, log));
         }
 
@@ -341,7 +352,6 @@ fn log_with_limit<F: Fn()>(f: F) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lambda::platform_logs::PlatformLogType;
     use opentelemetry_proto::tonic::common::v1::any_value::Value::StringValue;
     use rotel::bounded_channel::bounded;
 
@@ -351,7 +361,7 @@ mod tests {
         {"time":"2022-10-21T14:05:05.766Z","type":"platform.report","record":{"requestId":"abc","status":"success","metrics":{"durationMs":1.5,"billedDurationMs":2,"memorySizeMB":128,"maxMemoryUsedMB":64}}}
     ]"#;
 
-    async fn bodies(platform_logs: PlatformLogs) -> (Vec<String>, usize) {
+    async fn bodies(events: &'static str, platform_logs: PlatformLogs) -> (Vec<String>, usize) {
         let (bus_tx, bus_rx) = bounded(10);
         let (logs_tx, mut logs_rx) = bounded(10);
 
@@ -360,7 +370,7 @@ mod tests {
             logs_tx,
             Resource::default(),
             platform_logs,
-            Full::new(Bytes::from(EVENTS)),
+            Full::new(Bytes::from(events)),
         )
         .await
         .unwrap();
@@ -384,17 +394,17 @@ mod tests {
 
     #[tokio::test]
     async fn test_platform_records_not_logged_by_default() {
-        let (bodies, bus_events) = bodies(PlatformLogs::default()).await;
+        let (bodies, bus_events) = bodies(EVENTS, PlatformLogs::default()).await;
         assert_eq!(vec!["hello".to_string()], bodies);
         assert_eq!(1, bus_events);
     }
 
     #[tokio::test]
     async fn test_platform_records_logged_in_order() {
-        let (bodies, bus_events) = bodies(PlatformLogs::new(&[
-            PlatformLogType::End,
-            PlatformLogType::Report,
-        ]))
+        let (bodies, bus_events) = bodies(
+            EVENTS,
+            PlatformLogs::new(&[PlatformLogType::End, PlatformLogType::Report]),
+        )
         .await;
         assert_eq!(
             vec![
@@ -405,5 +415,25 @@ mod tests {
             bodies
         );
         assert_eq!(1, bus_events);
+    }
+
+    #[tokio::test]
+    async fn test_init_report_status_from_raw_record() {
+        const INIT_EVENTS: &str = r#"[
+            {"time":"2022-10-19T13:52:15.636Z","type":"platform.initStart","record":{"initializationType":"on-demand","phase":"init"}},
+            {"time":"2022-10-19T13:52:25.636Z","type":"platform.initReport","record":{"initializationType":"on-demand","phase":"init","status":"timeout","metrics":{"durationMs":10000.0}}}
+        ]"#;
+        let (bodies, _) = bodies(
+            INIT_EVENTS,
+            PlatformLogs::new(&[PlatformLogType::InitReport]),
+        )
+        .await;
+        assert_eq!(
+            vec![
+                "INIT_REPORT Initialization Type: on-demand Phase: init Status: timeout Duration: 10000.00 ms"
+                    .to_string()
+            ],
+            bodies
+        );
     }
 }

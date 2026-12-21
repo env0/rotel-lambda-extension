@@ -1,7 +1,7 @@
 use clap::ValueEnum;
 use lambda_extension::{LambdaTelemetryRecord, Status};
 use opentelemetry_proto::tonic::logs::v1::SeverityNumber;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 /// Lambda platform record types that can be exported as log lines.
@@ -24,6 +24,41 @@ pub struct PlatformLog {
     pub message: String,
     pub request_id: Option<String>,
     pub severity: SeverityNumber,
+}
+
+/// The status of a `platform.initReport` record. lambda-extension 1.0.3 does not parse
+/// it, so it is read from the raw record.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InitReportStatus {
+    pub status: Option<String>,
+    pub error_type: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawTelemetry {
+    #[serde(rename = "type")]
+    record_type: String,
+    #[serde(default)]
+    record: serde_json::Value,
+}
+
+/// Reads the status of each `platform.initReport` record in a Telemetry API batch, by
+/// position in the batch.
+pub fn init_report_statuses(body: &[u8]) -> Vec<Option<InitReportStatus>> {
+    let Ok(events) = serde_json::from_slice::<Vec<RawTelemetry>>(body) else {
+        return vec![];
+    };
+    events
+        .into_iter()
+        .map(|event| {
+            if event.record_type == "platform.initReport" {
+                serde_json::from_value(event.record).ok()
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, Default)]
@@ -66,11 +101,15 @@ impl PlatformLogs {
         }
     }
 
-    fn enabled(&self, log_type: PlatformLogType) -> bool {
+    pub fn enabled(&self, log_type: PlatformLogType) -> bool {
         self.types.contains(&PlatformLogType::All) || self.types.contains(&log_type)
     }
 
-    pub fn to_log<L>(&self, record: &LambdaTelemetryRecord<L>) -> Option<PlatformLog> {
+    pub fn to_log<L>(
+        &self,
+        record: &LambdaTelemetryRecord<L>,
+        init_report_status: Option<&InitReportStatus>,
+    ) -> Option<PlatformLog> {
         if self.types.is_empty() {
             return None;
         }
@@ -172,16 +211,30 @@ impl PlatformLogs {
                 phase,
                 metrics,
                 ..
-            } if self.enabled(PlatformLogType::InitReport) => Some(PlatformLog {
-                message: format!(
-                    "INIT_REPORT Initialization Type: {} Phase: {} Duration: {:.2} ms",
+            } if self.enabled(PlatformLogType::InitReport) => {
+                let status = init_report_status.and_then(|s| s.status.as_deref());
+                let error_type = init_report_status.and_then(|s| s.error_type.as_deref());
+                let mut message = format!(
+                    "INIT_REPORT Initialization Type: {} Phase: {}",
                     wire_name(initialization_type),
-                    wire_name(phase),
-                    metrics.duration_ms
-                ),
-                request_id: None,
-                severity: SeverityNumber::Info,
-            }),
+                    wire_name(phase)
+                );
+                if let Some(status) = status {
+                    message.push_str(&format!(" Status: {}", status));
+                }
+                message.push_str(&format!(" Duration: {:.2} ms", metrics.duration_ms));
+                if let Some(error_type) = error_type {
+                    message.push_str(&format!(" Error Type: {}", error_type));
+                }
+                Some(PlatformLog {
+                    message,
+                    request_id: None,
+                    severity: match status {
+                        None | Some("success") => SeverityNumber::Info,
+                        Some(_) => SeverityNumber::Warn,
+                    },
+                })
+            }
             LambdaTelemetryRecord::PlatformLogsDropped {
                 reason,
                 dropped_records,
@@ -251,8 +304,8 @@ mod tests {
 
     #[test]
     fn test_nothing_by_default() {
-        assert_eq!(None, PlatformLogs::default().to_log(&record(REPORT)));
-        assert_eq!(None, PlatformLogs::new(&[]).to_log(&record(REPORT)));
+        assert_eq!(None, PlatformLogs::default().to_log(&record(REPORT), None));
+        assert_eq!(None, PlatformLogs::new(&[]).to_log(&record(REPORT), None));
     }
 
     #[test]
@@ -260,7 +313,9 @@ mod tests {
         for value in ["", " ", ",", " , "] {
             assert_eq!(
                 None,
-                parse_platform_logs(value).unwrap().to_log(&record(REPORT))
+                parse_platform_logs(value)
+                    .unwrap()
+                    .to_log(&record(REPORT), None)
             );
         }
     }
@@ -283,12 +338,12 @@ mod tests {
     #[test]
     fn test_only_selected_types() {
         let logs = PlatformLogs::new(&[PlatformLogType::InitReport]);
-        assert_eq!(None, logs.to_log(&record(REPORT)));
+        assert_eq!(None, logs.to_log(&record(REPORT), None));
     }
 
     #[test]
     fn test_report() {
-        let log = all().to_log(&record(REPORT)).unwrap();
+        let log = all().to_log(&record(REPORT), None).unwrap();
         assert_eq!(
             "REPORT RequestId: 459921b5-681c-4a96-beb0-81e0aa586026 Duration: 2599.40 ms Billed Duration: 2600 ms Memory Size: 128 MB Max Memory Used: 94 MB Init Duration: 549.04 ms",
             log.message
@@ -303,7 +358,7 @@ mod tests {
     #[test]
     fn test_report_timeout() {
         let json = r#"{"time":"2022-10-21T14:05:05.766Z","type":"platform.report","record":{"requestId":"abc","status":"timeout","errorType":"Sandbox.Timedout","metrics":{"durationMs":3000.0,"billedDurationMs":3000,"memorySizeMB":128,"maxMemoryUsedMB":94}}}"#;
-        let log = all().to_log(&record(json)).unwrap();
+        let log = all().to_log(&record(json), None).unwrap();
         assert_eq!(
             "REPORT RequestId: abc Duration: 3000.00 ms Billed Duration: 3000 ms Memory Size: 128 MB Max Memory Used: 94 MB Status: timeout Error Type: Sandbox.Timedout",
             log.message
@@ -318,11 +373,11 @@ mod tests {
         let logs = PlatformLogs::new(&[PlatformLogType::Start, PlatformLogType::End]);
         assert_eq!(
             "START RequestId: abc Version: $LATEST",
-            logs.to_log(&record(start)).unwrap().message
+            logs.to_log(&record(start), None).unwrap().message
         );
         assert_eq!(
             "END RequestId: abc",
-            logs.to_log(&record(end)).unwrap().message
+            logs.to_log(&record(end), None).unwrap().message
         );
     }
 
@@ -334,17 +389,17 @@ mod tests {
 
         assert_eq!(
             "INIT_START Initialization Type: on-demand Phase: init Runtime Version: nodejs:24.v1",
-            all().to_log(&record(start)).unwrap().message
+            all().to_log(&record(start), None).unwrap().message
         );
 
-        let done_log = all().to_log(&record(done)).unwrap();
+        let done_log = all().to_log(&record(done), None).unwrap();
         assert_eq!(
             "INIT_RUNTIME_DONE Initialization Type: on-demand Phase: init Status: error Error Type: Runtime.ImportModuleError",
             done_log.message
         );
         assert_eq!(SeverityNumber::Warn, done_log.severity);
 
-        let report_log = all().to_log(&record(report)).unwrap();
+        let report_log = all().to_log(&record(report), None).unwrap();
         assert_eq!(
             "INIT_REPORT Initialization Type: on-demand Phase: init Duration: 500.12 ms",
             report_log.message
@@ -353,9 +408,39 @@ mod tests {
     }
 
     #[test]
+    fn test_init_report_status() {
+        let batch = r#"[
+            {"time":"2022-10-19T13:52:16.000Z","type":"function","record":"hello"},
+            {"time":"2022-10-19T13:52:26.136Z","type":"platform.initReport","record":{"initializationType":"on-demand","phase":"init","status":"timeout","errorType":"Sandbox.Timedout","metrics":{"durationMs":10000.5}}}
+        ]"#;
+        let statuses = init_report_statuses(batch.as_bytes());
+        assert_eq!(2, statuses.len());
+        assert_eq!(None, statuses[0]);
+
+        let json = r#"{"time":"2022-10-19T13:52:26.136Z","type":"platform.initReport","record":{"initializationType":"on-demand","phase":"init","status":"timeout","errorType":"Sandbox.Timedout","metrics":{"durationMs":10000.5}}}"#;
+        let log = all().to_log(&record(json), statuses[1].as_ref()).unwrap();
+        assert_eq!(
+            "INIT_REPORT Initialization Type: on-demand Phase: init Status: timeout Duration: 10000.50 ms Error Type: Sandbox.Timedout",
+            log.message
+        );
+        assert_eq!(SeverityNumber::Warn, log.severity);
+
+        let success = InitReportStatus {
+            status: Some("success".to_string()),
+            error_type: None,
+        };
+        let log = all().to_log(&record(json), Some(&success)).unwrap();
+        assert_eq!(
+            "INIT_REPORT Initialization Type: on-demand Phase: init Status: success Duration: 10000.50 ms",
+            log.message
+        );
+        assert_eq!(SeverityNumber::Info, log.severity);
+    }
+
+    #[test]
     fn test_logs_dropped() {
         let json = r#"{"time":"2022-10-19T13:52:16.136Z","type":"platform.logsDropped","record":{"reason":"Consumer seems to have fallen behind","droppedRecords":12,"droppedBytes":3456}}"#;
-        let log = all().to_log(&record(json)).unwrap();
+        let log = all().to_log(&record(json), None).unwrap();
         assert_eq!(
             "LOGS_DROPPED DroppedRecords: 12 DroppedBytes: 3456 Reason: Consumer seems to have fallen behind",
             log.message
@@ -366,6 +451,6 @@ mod tests {
     #[test]
     fn test_other_platform_records_ignored() {
         let json = r#"{"time":"2022-10-19T13:52:16.136Z","type":"platform.extension","record":{"name":"my-extension","state":"Ready","events":["SHUTDOWN","INVOKE"]}}"#;
-        assert_eq!(None, all().to_log(&record(json)));
+        assert_eq!(None, all().to_log(&record(json), None));
     }
 }
