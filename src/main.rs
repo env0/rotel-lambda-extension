@@ -248,6 +248,7 @@ impl Substitutor for ArnEnvSubstitutor {
 }
 
 #[tokio::main]
+#[allow(clippy::too_many_arguments)]
 async fn run_extension(
     start_time: Instant,
     mut agent_args: Box<AgentRun>,
